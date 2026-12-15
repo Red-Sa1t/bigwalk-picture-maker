@@ -7,11 +7,13 @@
     <style>
       html, body { margin: 0; height: 100%; overflow: hidden; background: #111; }
       canvas { display: block; }
+      #model-status { position: fixed; left: 12px; bottom: 32px; color: #c6efb0; font: 13px system-ui, sans-serif; pointer-events: none; }
+      .lil-gui.lil-root { --width: 320px; max-height: 96vh; overflow-y: auto; }
       #hint { position: fixed; left: 12px; bottom: 10px; color: #fff8; font: 12px/1.4 system-ui, sans-serif; pointer-events: none; }
     </style>
   </head>
   <body>
-    <div id="hint">左键旋转 · 右键平移 · 滚轮缩放 · 1–4 机位（正 / 3/4 / 侧 / 背）</div>
+    <div id="hint">点击角色选中 · 拖彩色三轴移动角色 · 空白处拖动旋转视角 · 右键平移视角 · 滚轮缩放视角 · 1–4 机位 · Esc 取消选中</div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
