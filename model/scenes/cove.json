@@ -1,0 +1,49 @@
+{
+  "name": "cove",
+  "bg": "/images/20261204023348_1.jpg",
+  "fov": 60,
+  "horizon": 560,
+  "eye": 1.4,
+  "sun": {
+    "az": -30,
+    "alt": 55
+  },
+  "note": "one on the sofa back block, one on its seat cushion, one on the rocks past the buoy",
+  "figures": [
+    {
+      "palette": "orange / blue / sage",
+      "pose": "lounge",
+      "at": [
+        -0.6,
+        -2.35
+      ],
+      "y": 0.55,
+      "face": -179
+    },
+    {
+      "palette": "yellow / grey / crimson",
+      "pose": "sitcheer",
+      "at": [
+        0.45,
+        -1.75
+      ],
+      "y": 0.05,
+      "face": -146,
+      "head": [
+        -25,
+        0
+      ]
+    },
+    {
+      "palette": "green / red / black",
+      "pose": "leap",
+      "at": [
+        3.3,
+        -4.9
+      ],
+      "y": -0.35,
+      "face": -1
+    }
+  ],
+  "mask": []
+}

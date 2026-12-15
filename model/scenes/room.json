@@ -1,0 +1,66 @@
+{
+  "name": "room",
+  "bg": "/images/20261204191529_1.jpg",
+  "fov": 60,
+  "horizon": 730,
+  "eye": 1.4,
+  "sun": {
+    "az": 20,
+    "alt": 60,
+    "power": 1.6
+  },
+  "shadow": 0.3,
+  "hemi": 0.9,
+  "note": "keep figures clear of the vice on the table in front, or paint it into the occlusion mask",
+  "figures": [
+    {
+      "palette": "orange / black / grey",
+      "pose": "peer",
+      "at": [
+        0.2,
+        -4
+      ],
+      "y": 0,
+      "face": -177
+    },
+    {
+      "palette": "maroon / mustard / blue",
+      "pose": "dance",
+      "at": [
+        0.95,
+        -3.25
+      ],
+      "y": 0,
+      "face": 31
+    },
+    {
+      "palette": "blue / red / yellow",
+      "pose": "lounge",
+      "at": [
+        2.05,
+        -3
+      ],
+      "y": 0.18,
+      "face": -51,
+      "head": [
+        -20,
+        0
+      ]
+    },
+    {
+      "palette": "green / red / black",
+      "pose": "lookthere",
+      "at": [
+        -2.05,
+        -4.15
+      ],
+      "y": 0,
+      "face": -121,
+      "head": [
+        35,
+        0
+      ]
+    }
+  ],
+  "mask": []
+}

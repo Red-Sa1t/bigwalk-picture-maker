@@ -1,0 +1,59 @@
+{
+  "name": "lookout",
+  "bg": "/images/20261204023510_1.jpg",
+  "fov": 60,
+  "horizon": 480,
+  "eye": 1.4,
+  "sun": {
+    "az": -40,
+    "alt": 55
+  },
+  "figures": [
+    {
+      "palette": "orange / blue / sage",
+      "pose": "peer",
+      "at": [
+        -0.4,
+        -3.15
+      ],
+      "y": -0.6,
+      "face": 173,
+      "head": [
+        -20,
+        0
+      ]
+    },
+    {
+      "palette": "blue / red / yellow",
+      "pose": "leap",
+      "at": [
+        0.95,
+        -3.5
+      ],
+      "y": -0.6,
+      "face": -175
+    },
+    {
+      "palette": "green / red / black",
+      "pose": "lookthere",
+      "at": [
+        1.85,
+        -3.35
+      ],
+      "y": -0.6,
+      "face": 144
+    },
+    {
+      "palette": "yellow / grey / crimson",
+      "pose": "lounge",
+      "at": [
+        -1.45,
+        -2.7
+      ],
+      "y": -0.56,
+      "face": -143
+    }
+  ],
+  "mask": [],
+  "note": "the floor rings are steps down to the edge: figures by the binoculars stand ~0.6 below the camera floor"
+}

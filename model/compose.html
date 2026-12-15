@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <title>Walkling compose</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #161616;
+        overflow: hidden;
+        font: 12px/1.45 system-ui, sans-serif;
+        color: #ddd;
+      }
+      #stage {
+        position: fixed;
+        left: 0;
+        top: 0;
+        right: 300px;
+        bottom: 30px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      #frame {
+        position: relative;
+      }
+      #frame canvas,
+      #frame svg {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+      }
+      #maskview {
+        opacity: 0.45;
+        pointer-events: none;
+      }
+      #overlay {
+        touch-action: none;
+        cursor: crosshair;
+      }
+      #side {
+        position: fixed;
+        top: 0;
+        right: 0;
+        width: 300px;
+        bottom: 0;
+        overflow-y: auto;
+        background: #1f1f1f;
+      }
+      #side .lil-gui.root {
+        width: 100%;
+        --width: 300px;
+        --name-width: 38%;
+      }
+      #bar {
+        position: fixed;
+        left: 0;
+        right: 300px;
+        bottom: 0;
+        height: 30px;
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding: 0 10px;
+        background: #111;
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      #status {
+        color: #9fd38b;
+      }
+      #warn {
+        color: #f0b35a;
+      }
+      #hint {
+        color: #888;
+        margin-left: auto;
+      }
+      #picker {
+        position: fixed;
+        inset: 0 300px 0 0;
+        background: rgba(10, 10, 10, 0.94);
+        overflow-y: auto;
+        padding: 16px 20px 40px;
+        display: none;
+      }
+      #picker.open {
+        display: block;
+      }
+      #picker h3 {
+        margin: 14px 0 8px;
+        font-weight: 600;
+        color: #eee;
+      }
+      #picker .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+        gap: 10px;
+      }
+      #picker .item {
+        cursor: pointer;
+        background: #222;
+        border-radius: 4px;
+        overflow: hidden;
+      }
+      #picker .item:hover {
+        outline: 2px solid #5aa0f0;
+      }
+      #picker canvas {
+        display: block;
+        width: 100%;
+        aspect-ratio: 16 / 10;
+        background: #333;
+      }
+      #picker .item div {
+        padding: 3px 6px;
+        color: #bbb;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stage">
+      <div id="frame">
+        <canvas id="view"></canvas>
+        <canvas id="maskview"></canvas>
+        <svg id="overlay" xmlns="http://www.w3.org/2000/svg"></svg>
+      </div>
+    </div>
+    <div id="side"></div>
+    <div id="bar">
+      <span id="status"></span>
+      <span id="warn"></span>
+      <span id="hint"></span>
+    </div>
+    <div id="picker"></div>
+    <script type="module" src="/src/compose.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,21 @@
+{
+  "name": "bigwalk-walkling-model",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Parametric three.js model of the Big Walk ant ('Walkling'), built from primitives, with a viewer",
+  "scripts": {
+    "dev": "vite --port 3330 --strictPort",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "lil-gui": "^0.21.0",
+    "three": "^0.169.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.169.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  }
+}

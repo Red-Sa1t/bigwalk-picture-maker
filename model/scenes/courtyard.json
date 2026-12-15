@@ -1,0 +1,65 @@
+{
+  "name": "courtyard",
+  "bg": "/images/20261204020809_1.jpg",
+  "fov": 60,
+  "horizon": 785,
+  "eye": 1.4,
+  "sun": {
+    "az": -140,
+    "alt": 45,
+    "power": 2.6
+  },
+  "figures": [
+    {
+      "palette": "blue / brown / navy",
+      "pose": "run",
+      "at": [
+        -0.153,
+        -2.128
+      ],
+      "y": 0.02,
+      "face": 98
+    },
+    {
+      "palette": "maroon / mustard / blue",
+      "pose": "leap",
+      "at": [
+        6.195,
+        -14.408
+      ],
+      "y": 0.021,
+      "face": 114
+    },
+    {
+      "palette": "yellow / grey / crimson",
+      "pose": "lounge",
+      "at": [
+        -1.629,
+        -8.342
+      ],
+      "y": 0.391,
+      "face": 55
+    },
+    {
+      "palette": "orange / black / grey",
+      "pose": "talk",
+      "at": [
+        1.426,
+        -2.7
+      ],
+      "y": 0.014,
+      "face": 48,
+      "head": [
+        40,
+        0
+      ],
+      "hold": {
+        "L": "walkie"
+      },
+      "scale": 1.01
+    }
+  ],
+  "mask": [],
+  "shadow": 0.45,
+  "note": "the tree shadow falls towards the camera: back-lit"
+}

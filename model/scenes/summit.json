@@ -1,0 +1,52 @@
+{
+  "name": "summit",
+  "bg": "/images/20261204192006_1.jpg",
+  "fov": 60,
+  "horizon": 770,
+  "eye": 1.4,
+  "sun": {
+    "az": -60,
+    "alt": 50
+  },
+  "figures": [
+    {
+      "palette": "blue / red / yellow",
+      "pose": "leap",
+      "at": [
+        1.75,
+        -3.6
+      ],
+      "y": 0.45,
+      "face": -4,
+      "head": [
+        -40,
+        0
+      ]
+    },
+    {
+      "palette": "green / red / black",
+      "pose": "lounge",
+      "at": [
+        0.55,
+        -3.1
+      ],
+      "y": 0.3,
+      "face": 40
+    },
+    {
+      "palette": "orange / blue / sage",
+      "pose": "lookthere",
+      "at": [
+        -0.9,
+        -3.6
+      ],
+      "y": 0,
+      "face": 81,
+      "head": [
+        10,
+        0
+      ]
+    }
+  ],
+  "mask": []
+}
