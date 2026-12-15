@@ -1,10 +1,13 @@
 import * as THREE from 'three';
 import {RoomEnvironment} from 'three/examples/jsm/environments/RoomEnvironment.js';
 import GUI from 'lil-gui';
-import {CAST, paletteOf, Walkling} from './walkling';
-import {holdOf, newScene, poseOf, POSE_LABELS, yawToCamera, type Figure, type Scene, type Stroke} from './scene';
+import {CAST, DEFAULT_SHAPE, paletteOf, Walkling} from './walkling';
+import {holdOf, newScene, poseOf, POSE_LABELS, yawToCamera, setFigurePose, setFigureHold, type Figure, type Scene, type Stroke} from './scene';
 import {POSE_PROPS, PROP_LABELS, WEAR_LABELS} from './props';
 import {DEFAULT_GRADE, makeGrader, type BgGrade} from './grade';
+import {cameraPitch, horizonAt, horizonFromPoints, type Pt} from './horizon';
+import {clone, formationFile, listFormations, loadFormation, normalizeYaw, parseFormation, type Formation} from './formation';
+import {type Angles, zeroAngles, wrap360, signedAngle, rotation, figureRotation, sceneRotation, setFigureRotation, positionOf, rotateSceneFigures} from './rotation';
 
 // Compose / annotation page. Open a game screenshot, draw a box around where a walkling should be, pick its
 // pose and facing: the figure is placed in 3D so that it fills the box. The camera stands at a walkling's eye
@@ -88,7 +91,7 @@ const grader = makeGrader();
 let gradedKey = '';
 
 const ui = {
-  mode: 'place' as 'place' | 'paint' | 'erase',
+  mode: 'place' as 'place' | 'horizon' | 'formation' | 'paint' | 'erase',
   brush: 60,
   showMask: false,
   showBoxes: true,
@@ -101,7 +104,7 @@ const updateCamera = () => {
   camera.fov = scene.fov;
   camera.aspect = W / H;
   camera.updateProjectionMatrix();
-  const pitch = Math.atan(((H / 2 - scene.horizon) / (H / 2)) * Math.tan(deg(scene.fov) / 2));
+  const pitch = cameraPitch(scene.horizon, scene.roll ?? 0, scene.fov, H);
   camera.position.set(0, scene.eye, 0);
   camera.rotation.set(-pitch, 0, deg(scene.roll ?? 0));
   camera.updateMatrixWorld();
@@ -124,17 +127,15 @@ const rayDir = (u: number, v: number) =>
 
 const tmp = {u: 0, v: 0};
 /** screen rect of a figure's sample points placed at (x, y, z), turned yaw (rad), scaled s */
-const rectAt = (pts: Float32Array, x: number, y: number, z: number, yaw: number, s: number): Rect | null => {
-  const c = Math.cos(yaw);
-  const sn = Math.sin(yaw);
+const rectAt = (pts: Float32Array, x: number, y: number, z: number, q: THREE.Quaternion, s: number): Rect | null => {
+  const m = new THREE.Matrix4().makeRotationFromQuaternion(q).elements;
   let l = Infinity;
   let t = Infinity;
   let r = -Infinity;
   let b = -Infinity;
   for (let i = 0; i < pts.length; i += 3) {
-    const lx = pts[i];
-    const lz = pts[i + 2];
-    if (!project(x + s * (c * lx + sn * lz), y + s * pts[i + 1], z + s * (-sn * lx + c * lz), tmp)) return null;
+    const lx = pts[i], ly = pts[i + 1], lz = pts[i + 2];
+    if (!project(x + s * (m[0]*lx + m[4]*ly + m[8]*lz), y + s * (m[1]*lx + m[5]*ly + m[9]*lz), z + s * (m[2]*lx + m[6]*ly + m[10]*lz), tmp)) return null;
     if (tmp.u < l) l = tmp.u;
     if (tmp.u > r) r = tmp.u;
     if (tmp.v < t) t = tmp.v;
@@ -143,24 +144,24 @@ const rectAt = (pts: Float32Array, x: number, y: number, z: number, yaw: number,
   return {l, t, r, b};
 };
 const worldYaw = (f: Figure) => deg(yawToCamera(f.at) + f.face);
-const rectOf = (f: Figure, lv: Live) => rectAt(lv.pts, f.at[0], f.y, f.at[1], worldYaw(f), f.scale ?? 1);
+const rectOf = (f: Figure, lv: Live) => rectAt(lv.pts, f.at[0], f.y, f.at[1], sceneRotation(f), f.scale ?? 1);
 
 /**
  * Place a figure so its screen rect fills box: how tall it is on screen sets its distance, where its bottom is
  * sets the height of its floor, the box's middle sets the sideways position.
  */
-const solve = (f: Figure, lv: Live, box: Rect) => {
+const solve = (f: Figure, lv: Pick<Live, 'pts'>, box: Rect) => {
   const s = f.scale ?? 1;
   const uc = (box.l + box.r) / 2;
   const want = Math.max(4, box.b - box.t);
   // rays through the horizon row are level: this one gives the figure's bearing
-  const d = rayDir(uc, scene.horizon);
+  const d = rayDir(uc, horizonAt(uc, W, scene.horizon, scene.roll ?? 0));
   d.y = 0;
   d.normalize();
   const place = (D: number, off: number) => {
     const X = d.x * D - d.z * off;
     const Z = d.z * D + d.x * off;
-    const yaw = deg(yawToCamera([X, Z]) + f.face);
+    const q = figureRotation(f, yawToCamera([X, Z]));
     // floor height that puts the rect's bottom on the box's bottom (searched within ~75 deg of level)
     let lo = scene.eye - D * 4;
     let hi = scene.eye + D * 4;
@@ -168,7 +169,7 @@ const solve = (f: Figure, lv: Live, box: Rect) => {
     let y = 0;
     for (let i = 0; i < 34; i++) {
       y = (lo + hi) / 2;
-      rect = rectAt(lv.pts, X, y, Z, yaw, s);
+      rect = rectAt(lv.pts, X, y, Z, q, s);
       if (!rect) {
         if (y > scene.eye) hi = y;
         else lo = y;
@@ -200,7 +201,7 @@ const solve = (f: Figure, lv: Live, box: Rect) => {
 };
 
 // ---------------------------------------------------------------- figures
-const figureKey = (f: Figure) => JSON.stringify([f.pose, f.phase, f.mirror, f.head, f.lean, f.palette, f.hold, f.wear, style]);
+const figureKey = (f: Figure) => JSON.stringify([f.pose, f.phase, f.mirror, f.head, f.lean, f.palette, f.hold, f.wear, f.shape, f.colors, f.roughness, style]);
 
 /** sample points (figure-local): per mesh, its extreme vertices up / down and in 8 directions around */
 const samplePoints = (g: THREE.Group) => {
@@ -228,15 +229,17 @@ const samplePoints = (g: THREE.Group) => {
   return new Float32Array(out);
 };
 
+const figureParams = (f: Figure) => ({
+  pose: poseOf(f),
+  shape: {...DEFAULT_SHAPE, ...f.shape},
+  colors: f.colors ?? {...paletteOf(f.palette), eye: '#f6f4ee', pupil: '#0c0c0c'},
+  roughness: f.roughness ?? 0.62,
+  flat: style === 'flat',
+  hold: holdOf(f),
+  wear: f.wear,
+});
 const buildLive = (f: Figure, lv?: Live): Live => {
-  const params = {
-    pose: poseOf(f),
-    colors: {...paletteOf(f.palette), eye: '#f6f4ee', pupil: '#0c0c0c'},
-    roughness: 0.62,
-    flat: style === 'flat',
-    hold: holdOf(f),
-    wear: f.wear,
-  };
+  const params = figureParams(f);
   if (!lv) {
     const w = new Walkling(params);
     const catcher = new THREE.Mesh(catcherGeo, catcherMat);
@@ -262,7 +265,7 @@ const syncLive = () => {
     if (!lv || lv.key !== figureKey(f)) lv = live[i] = buildLive(f, lv);
     const g = lv.w.group;
     g.position.set(f.at[0], f.y, f.at[1]);
-    g.rotation.set(0, worldYaw(f), 0);
+    g.quaternion.copy(sceneRotation(f));
     g.scale.setScalar(f.scale ?? 1);
     lv.catcher.position.set(f.at[0], f.y + 0.003, f.at[1]);
     lv.catcher.scale.setScalar(f.scale ?? 1);
@@ -381,7 +384,7 @@ const replayMask = () => {
 };
 const drawMaskView = () => {
   mctx.clearRect(0, 0, W, H);
-  if (ui.mode === 'place' && !ui.showMask) return;
+  if (ui.mode !== 'paint' && ui.mode !== 'erase' && !ui.showMask) return;
   mctx.globalCompositeOperation = 'source-over';
   mctx.fillStyle = '#ff2bd6';
   mctx.fillRect(0, 0, W, H);
@@ -391,21 +394,27 @@ const drawMaskView = () => {
 };
 
 let drawing: Rect | null = null;
-let cursor: {u: number; v: number} | null = null;
+let cursor: Pt | null = null;
+let horizonStart: Pt | null = null;
+let pendingFormation: Formation | null = null;
 const drawOverlay = () => {
   const k = W / Math.max(1, frame.clientWidth); // image px per screen px
   const parts: string[] = [];
   const label = (x: number, y: number, text: string, fill: string) =>
     `<text x="${x}" y="${y}" font-size="${13 * k}" font-family="system-ui,sans-serif" fill="${fill}" stroke="#000" stroke-width="${3 * k}" paint-order="stroke">${text}</text>`;
+  if (scene.horizonVisible !== false && ui.mode !== 'horizon') {
+    const left = horizonAt(0, W, scene.horizon, scene.roll ?? 0);
+    const right = horizonAt(W, W, scene.horizon, scene.roll ?? 0);
+    parts.push(`<line x1="0" x2="${W}" y1="${left}" y2="${right}" stroke="#4fc3f7" stroke-width="${1.5 * k}" stroke-dasharray="${10 * k} ${7 * k}"/>`);
+    parts.push(label(6 * k, left - 5 * k, '地平线', '#4fc3f7'));
+  }
   if (ui.showBoxes) {
-    const h = scene.horizon;
-    parts.push(`<line x1="0" x2="${W}" y1="${h}" y2="${h}" stroke="#4fc3f7" stroke-width="${1.5 * k}" stroke-dasharray="${10 * k} ${7 * k}"/>`);
-    parts.push(label(6 * k, h - 5 * k, '地平线（拖动调整）', '#4fc3f7'));
     scene.figures.forEach((f, i) => {
       const r = live[i]?.rect;
       if (!r) return;
       const on = i === sel;
-      const col = on ? '#ffd84a' : 'rgba(255,255,255,0.75)';
+      const inGroup = !!scene.figures[sel]?.formationId && f.formationId === scene.figures[sel]?.formationId;
+      const col = on ? '#ffd84a' : inGroup ? '#64d8ff' : 'rgba(255,255,255,0.75)';
       parts.push(
         `<rect x="${r.l}" y="${r.t}" width="${r.r - r.l}" height="${r.b - r.t}" fill="none" stroke="${col}" stroke-width="${(on ? 2 : 1.2) * k}" ${on ? '' : `stroke-dasharray="${6 * k} ${4 * k}"`}/>`,
       );
@@ -433,15 +442,19 @@ const drawOverlay = () => {
       `<rect x="${Math.min(r.l, r.r)}" y="${Math.min(r.t, r.b)}" width="${Math.abs(r.r - r.l)}" height="${Math.abs(r.b - r.t)}" fill="rgba(255,216,74,0.12)" stroke="#ffd84a" stroke-width="${2 * k}"/>`,
     );
   }
-  if (cursor && ui.mode !== 'place') {
+  if (ui.mode === 'horizon' && horizonStart) {
+    if (cursor) parts.push(`<line x1="${horizonStart.u}" y1="${horizonStart.v}" x2="${cursor.u}" y2="${cursor.v}" stroke="#4fc3f7" stroke-width="${2 * k}" stroke-dasharray="${6 * k} ${4 * k}"/>`);
+    parts.push(`<circle cx="${horizonStart.u}" cy="${horizonStart.v}" r="${5 * k}" fill="#4fc3f7" stroke="#000" stroke-width="${k}"/>`);
+  }
+  if (cursor && (ui.mode === 'paint' || ui.mode === 'erase')) {
     parts.push(`<circle cx="${cursor.u}" cy="${cursor.v}" r="${ui.brush / 2}" fill="none" stroke="${ui.mode === 'erase' ? '#fff' : '#ff2bd6'}" stroke-width="${1.5 * k}"/>`);
   }
   overlay.innerHTML = parts.join('');
-  overlay.style.cursor = ui.mode === 'place' ? 'crosshair' : 'none';
+  overlay.style.cursor = ui.mode === 'paint' || ui.mode === 'erase' ? 'none' : 'crosshair';
 
   // readability warning for the selected figure
   const f = scene.figures[sel];
-  warnEl.textContent = f && style === 'flat' && Math.abs(f.face) < 35 ? '这只正对镜头：纯色版里脸会看不清，建议转开 40° 以上（Q / E）' : '';
+  warnEl.textContent = f && style === 'flat' && Math.abs(f.face) < 35 && Math.abs(f.bodyPitch ?? 0) < 35 && Math.abs(f.bodyRoll ?? 0) < 35 ? '这只正对镜头：纯色版里脸会看不清，建议转开 40° 以上（Q / E）' : '';
 };
 
 /** full redraw: 3D, composite, mask preview, overlay */
@@ -479,6 +492,7 @@ const commit = () => {
 };
 const restore = (s: string) => {
   scene = JSON.parse(s);
+  if (ui.mode === 'horizon' || ui.mode === 'formation') setMode('place');
   sel = Math.min(sel, scene.figures.length - 1);
   replayMask();
   buildGui();
@@ -531,7 +545,8 @@ const loadImage = (src: string) =>
   });
 
 const open = async (s: Scene) => {
-  scene = {...newScene(s.name, s.bg), ...s, mask: s.mask ?? []};
+  if (ui.mode === 'horizon' || ui.mode === 'formation') setMode('place');
+  scene = {...newScene(s.name, s.bg), ...s, horizonVisible: s.horizonVisible ?? true, mask: s.mask ?? []};
   scene.figures.forEach((f) => (f.y ??= 0));
   bg = await loadImage(scene.bg);
   W = bg.naturalWidth;
@@ -631,7 +646,7 @@ const openPicker = async () => {
         for (let n = 2; names.includes(name); n++) name = `${base}_${n}`;
         await open(newScene(name, `/images/${file}`));
         await saveScene();
-        setStatus(`新建场景 ${name}：先把蓝色虚线拖到画面里地面消失的高度，再拖框放角色`);
+        setStatus(`新建场景 ${name}：可按 G 两点设置地平线，再拖框放角色`);
       }),
     );
   });
@@ -649,7 +664,7 @@ const styleCtl = gui
   .onChange((v: 'flat' | 'lit') => setStyle(v));
 const toolFolder = gui.addFolder('工具');
 toolFolder
-  .add(ui, 'mode', {'摆角色  (V)': 'place', '画遮挡  (B)': 'paint', '擦遮挡  (X)': 'erase'})
+  .add(ui, 'mode', {'摆角色  (V)': 'place', '两点定地平线  (G)': 'horizon', '放置导入建模': 'formation', '画遮挡  (B)': 'paint', '擦遮挡  (X)': 'erase'})
   .name('模式')
   .onChange(() => setMode(ui.mode))
   .listen();
@@ -660,7 +675,31 @@ toolFolder.add({undo}, 'undo').name('撤销  (Ctrl+Z)');
 toolFolder.add({redo}, 'redo').name('重做  (Ctrl+Shift+Z)');
 let sceneFolder = gui.addFolder('场景');
 let figFolder = gui.addFolder('角色');
-let horizonCtl: ReturnType<GUI['add']> | null = null;
+let horizonVisibilityCtl: ReturnType<GUI['add']> | null = null;
+let angleControllers: ReturnType<GUI['add']>[] = [];
+const importAngles = zeroAngles();
+const importFolder = gui.addFolder('导入 Model 建模');
+const importError = (message: string) => setStatus('导入失败：' + message);
+const angleLabels = {yaw: '水平旋转 Y (°)', pitch: '俯仰视角 X (°)', roll: '画面侧倾 Z (°)'} as const;
+for (const k of ['yaw','pitch','roll'] as const) {
+  importFolder.add(importAngles, k, 0, 360, 1).name('导入前 · ' + angleLabels[k]).listen();
+}
+importFolder.add({reset: () => Object.assign(importAngles, zeroAngles())}, 'reset').name('重置导入角度');
+const fromLibrary = async (apply: (f: Formation) => void) => {
+  try {
+    const names = await listFormations();
+    if (!names.length) { setStatus('建模库为空，请先在 Model 保存建模'); return; }
+    const name = prompt('选择建模名称：\n' + names.join('\n'), names[names.length - 1]);
+    if (name === null) return;
+    if (!names.includes(name)) throw Error('找不到该建模');
+    apply(await loadFormation(name));
+  } catch (e) { importError(String(e)); }
+};
+importFolder.add({load: () => fromLibrary(beginFormation)}, 'load').name('从建模库导入整组');
+importFolder.add({load: () => formationFile(beginFormation, importError)}, 'load').name('从 JSON 导入整组');
+importFolder.add({load: () => fromLibrary(applySingleFormation)}, 'load').name('应用单人建模到选中角色');
+importFolder.add({load: () => formationFile(applySingleFormation, importError)}, 'load').name('从 JSON 应用单人建模');
+importFolder.add({cancel: () => { if (ui.mode === 'formation') setMode('place'); }}, 'cancel').name('取消导入 (Esc)');
 
 /** change something the figures are placed against, keeping every figure where its box is on screen */
 const keepBoxes = (change: () => void, boxes = live.map((lv) => lv.rect && {...lv.rect})) => {
@@ -689,12 +728,33 @@ const buildSceneFolder = () => {
       saveScene(from).then(() => setStatus(`已改名为 ${name}`));
       document.title = `compose · ${name}`;
     });
-  const cam = {horizon: scene.horizon, fov: scene.fov, eye: scene.eye};
-  horizonCtl = sceneFolder
-    .add(cam, 'horizon', -H, 2 * H, 1)
-    .name('地平线 (px)')
-    .onChange((v: number) => keepBoxes(() => (scene.horizon = v)))
-    .onFinishChange(commit);
+  const cam = {fov: scene.fov, eye: scene.eye};
+  const horizonUi = {visible: scene.horizonVisible !== false};
+  horizonVisibilityCtl = sceneFolder.add(horizonUi, 'visible').name('显示地平线')
+    .onChange((v: boolean) => {
+      scene.horizonVisible = v;
+      if (!v && ui.mode === 'horizon') setMode('place');
+      drawOverlay();
+      commit();
+    });
+  sceneFolder.add({pick: () => setMode('horizon')}, 'pick').name('两点设置地平线 (G)');
+  sceneFolder.add({cancel: () => {
+    if (ui.mode === 'horizon') setMode('place');
+  }}, 'cancel').name('取消选点 (Esc)');
+  sceneFolder.add({clear: () => {
+    if (ui.mode === 'horizon') setMode('place');
+    if (scene.horizon !== H / 2 || (scene.roll ?? 0) !== 0) {
+      keepBoxes(() => {
+        scene.horizon = H / 2;
+        delete scene.roll;
+      });
+    }
+    scene.horizonVisible = false;
+    horizonUi.visible = false;
+    horizonVisibilityCtl?.updateDisplay();
+    drawOverlay();
+    commit();
+  }}, 'clear').name('清除地平线（恢复默认）');
   sceneFolder
     .add(cam, 'fov', 30, 100, 1)
     .name('视角 fov')
@@ -754,24 +814,57 @@ const buildFigureFolder = () => {
   figFolder.destroy();
   const f = scene.figures[sel];
   figFolder = gui.addFolder(f ? `角色 ${sel + 1}` : '角色（点框选中）');
+  angleControllers = [];
+  // Always allow manual grouping of legacy imports; membership is explicit, never guessed.
+  const grouping = figFolder.addFolder('整组旋转 / 建组');
+  const groupMembers = f?.formationId ? scene.figures.filter(x => x.formationId === f.formationId) : [];
+  if (f?.formationId && groupMembers.length) {
+    const id = f.formationId;
+    const angles = {...(scene.formationAngles?.[id] ?? zeroAngles())};
+    for (const k of ['yaw','pitch','roll'] as const) {
+      const ctl = grouping.add(angles,k,0,360,1).name('整组 · ' + angleLabels[k])
+        .onChange((v:number) => {
+          const next = {...angles,[k]:v};
+          if (!rotateGroup(id,next)) { Object.assign(angles,scene.formationAngles?.[id] ?? zeroAngles()); ctl.updateDisplay(); }
+          angleControllers.forEach(c=>c.updateDisplay());
+        }).onFinishChange(commit);
+    }
+    grouping.add({reset:()=>{if(rotateGroup(id,zeroAngles())){Object.assign(angles,zeroAngles());buildFigureFolder();commit();}}},'reset').name('恢复整组初始角度');
+    grouping.add({leave:()=>{delete f.formationId;buildFigureFolder();drawOverlay();commit();}},'leave').name('选中角色退出组');
+  }
+  const manual = grouping.addFolder('手动选择角色建组（旧场景）').close();
+  const checks: Record<string,boolean> = {};
+  scene.figures.forEach((member,i) => { const key = String(i); checks[key] = i === sel || (!!f?.formationId && member.formationId === f.formationId); manual.add(checks,key).name((i+1)+' · '+member.palette); });
+  manual.add({create:()=>{
+    const chosen=scene.figures.filter((_,i)=>checks[String(i)]);
+    if(!chosen.length){setStatus('请至少勾选一个角色');return;}
+    const id=createRotationGroup(chosen);
+    select(scene.figures.findIndex(x=>x.formationId===id));commit();setStatus('已创建旋转组');
+  }},'create').name('将勾选角色设为一组');
   if (!f) return;
   figFolder
     .add(f, 'pose', poseOptions())
     .name('动作')
-    .onChange(() => {
-      ui.newPose = f.pose;
-      // a pose made for a prop puts it in the hand
-      const want = POSE_PROPS[f.pose];
-      if (want) f.hold = want;
+    .onChange((v: string) => {
+      ui.newPose = v;
+      setFigurePose(f, v);
       refresh();
       buildFigureFolder();
-    })
-    .onFinishChange(commit);
+      commit();
+    });
   if (f.pose === 'walk') {
     f.phase ??= 0;
     figFolder.add(f, 'phase', 0, 1, 0.01).name('走路相位').onChange(refresh).onFinishChange(commit);
   }
-  figFolder.add(f, 'face', -180, 180, 1).name('朝向（0 = 正对镜头）').onChange(refresh).onFinishChange(commit).listen();
+  const single = figFolder.addFolder('单人 360° 朝向 / 视角');
+  const a = {
+    get yaw(){return wrap360(f.face);}, set yaw(v:number){f.face=signedAngle(v);},
+    get pitch(){return wrap360(f.bodyPitch??0);}, set pitch(v:number){f.bodyPitch=signedAngle(v);},
+    get roll(){return wrap360(f.bodyRoll??0);}, set roll(v:number){f.bodyRoll=signedAngle(v);},
+  };
+  for (const k of ['yaw','pitch','roll'] as const)
+    angleControllers.push(single.add(a,k,0,360,1).name(angleLabels[k]).onChange(refresh).onFinishChange(commit).listen());
+  single.add({reset:()=>{f.face=0;f.bodyPitch=0;f.bodyRoll=0;refresh();commit();}},'reset').name('正面 / 重置角度');
   figFolder
     .add({v: !!f.mirror}, 'v')
     .name('左右镜像  (M)')
@@ -780,13 +873,14 @@ const buildFigureFolder = () => {
       refresh();
       commit();
     });
-  const head = {yaw: f.head?.[0] ?? 0, pitch: f.head?.[1] ?? 0};
+  const head = {yaw: f.head?.[0] ?? 0, pitch: f.head?.[1] ?? 0, roll: f.head?.[2] ?? 0};
   const setHead = () => {
-    f.head = head.yaw || head.pitch ? [head.yaw, head.pitch] : undefined;
+    f.head = head.yaw || head.pitch || head.roll ? [head.yaw, head.pitch, head.roll] : undefined;
     refresh();
   };
   figFolder.add(head, 'yaw', -90, 90, 1).name('转头（+ = 它的左边）').onChange(setHead).onFinishChange(commit);
   figFolder.add(head, 'pitch', -45, 45, 1).name('低头 + / 抬头 −').onChange(setHead).onFinishChange(commit);
+  figFolder.add(head, 'roll', -45, 45, 1).name('头部侧倾').onChange(setHead).onFinishChange(commit);
   const lean = {v: f.lean ?? 0};
   figFolder
     .add(lean, 'v', -30, 40, 1)
@@ -796,15 +890,16 @@ const buildFigureFolder = () => {
   // only the five cast walklings; a figure from an older scene keeps its colours (listed as 旧) until changed
   const castOptions: Record<string, string> = Object.fromEntries(Object.keys(CAST).map((k) => [k, k]));
   if (!CAST[f.palette]) castOptions[`（旧）${f.palette}`] = f.palette;
-  figFolder.add(f, 'palette', castOptions).name('角色').onChange(refresh).onFinishChange(commit);
+  figFolder.add(f, 'palette', castOptions).name('角色').onChange(() => { delete f.colors; refresh(); }).onFinishChange(commit);
   // walklings hold everything in both hands: one prop at a time, where the pose holds it (in front by default)
   const hold = {v: holdOf(f) ?? ''};
   figFolder
     .add(hold, 'v', propOptions())
     .name('双手拿')
     .onChange((v: string) => {
-      f.hold = v || undefined;
+      setFigureHold(f, v);
       refresh();
+      buildFigureFolder();
       commit();
     });
   for (const [k, label] of Object.entries(WEAR_LABELS)) {
@@ -855,10 +950,22 @@ const setStyle = (v: 'flat' | 'lit') => {
 };
 const HINTS = {
   place: '空白处拖框 = 新角色（框住整只）· 拖框 = 沿地面移动，Alt+拖 = 保持大小移动 · 拖角 = 改大小 · Q/E 转身 · M 镜像 · D 复制 · Del 删除 · Tab 切换 · H 隐藏框',
+  horizon: '在画面上依次点击两个点确定地平线 · Esc 取消 · V 返回摆角色',
+  formation: '拖出整组建模的目标范围（框高决定距离） · Esc 取消 · 导入后每个角色仍可独立编辑',
   paint: '涂出挡在角色前面的东西（栏杆、桌子…）· [ ] 笔刷大小 · X 擦除 · V 回到摆角色',
   erase: '擦掉多涂的遮挡 · [ ] 笔刷大小 · B 画遮挡 · V 回到摆角色',
 };
 const setMode = (m: typeof ui.mode) => {
+  horizonStart = null;
+  cursor = null;
+  if (m === 'formation' && !pendingFormation) {
+    setStatus('请先从右侧导入 Model 建模');
+    m = 'place';
+  }
+  if (m !== 'formation' && pendingFormation) {
+    pendingFormation = null;
+    if (drag?.kind === 'new') { drag = null; drawing = null; }
+  }
   ui.mode = m;
   hintEl.textContent = HINTS[m];
   drawMaskView();
@@ -883,7 +990,8 @@ const duplicate = () => {
   if (!f) return;
   const r = live[sel].rect;
   const copy: Figure = JSON.parse(JSON.stringify(f));
-  copy.palette = nextPalette();
+  delete copy.formationId;
+  if (!copy.colors) copy.palette = nextPalette();
   scene.figures.push(copy);
   syncLive();
   if (r) {
@@ -902,13 +1010,117 @@ const remove = () => {
   commit();
 };
 
+// ---------------------------------------------------------------- formation import
+function beginFormation(f: Formation) {
+  if (!bg) { setStatus('请先打开或新建背景场景'); return; }
+  pendingFormation = parseFormation(f);
+  setMode('formation');
+  setStatus('已选择 ' + f.name + '（' + f.figures.length + ' 人），请拖框放置整组');
+}
+function applySingleFormation(input: Formation) {
+  const f = scene.figures[sel];
+  if (!bg || !f) throw Error('请先选中场景里的一个角色');
+  const model = parseFormation(input);
+  if (model.figures.length !== 1) throw Error('请使用仅含一个角色的建模');
+  const src = clone(model.figures[0]);
+  // Replace the editable model/pose while retaining the scene placement, facing and occlusion layer.
+  const replacement = {...src, at: [...f.at] as [number, number], y: f.y, face: f.face, bodyPitch: f.bodyPitch, bodyRoll: f.bodyRoll, formationId: f.formationId, front: f.front};
+  scene.figures[sel] = replacement;
+  setMode('place');
+  refresh();
+  buildFigureFolder();
+  commit();
+}
+function createRotationGroup(figures: Figure[], angles = zeroAngles()) {
+  const id = 'group_' + crypto.randomUUID();
+  (scene.formationAngles ??= {})[id] = {...angles};
+  figures.forEach(f=>f.formationId=id);
+  return id;
+}
+
+/** Rotate about the centre of the sampled model geometry, not the origin of the screenshot. */
+function rotateGroup(id: string, angles: Angles): boolean {
+  if (!bg || ![angles.yaw,angles.pitch,angles.roll].every(Number.isFinite)) return false;
+  const members = scene.figures.map((f,i)=>({f,i})).filter(x=>x.f.formationId===id);
+  if (!members.length) return false;
+  const pivot = new THREE.Vector3();
+  for (const {f,i} of members) {
+    const pts = live[i]?.pts;
+    const centre = new THREE.Vector3();
+    if (pts?.length) {
+      // Mean of local surface samples is rotation-equivariant, so repeated turns do not drift.
+      for(let k=0;k<pts.length;k+=3) centre.add(new THREE.Vector3(pts[k],pts[k+1],pts[k+2]));
+      centre.multiplyScalar((f.scale??1)/(pts.length/3)).applyQuaternion(sceneRotation(f));
+    }
+    pivot.add(positionOf(f).add(centre));
+  }
+  pivot.divideScalar(members.length);
+  const before = scene.formationAngles?.[id] ?? zeroAngles();
+  const next = rotateSceneFigures(members.map(m=>m.f),pivot,before,angles);
+  // Do not send a large foreground model through the near plane of the fixed camera.
+  if (next.some((f,i)=>!rectOf(f,live[members[i].i]))) {
+    setStatus('当前距离太近，旋转会使模型穿过镜头；请先移远'); return false;
+  }
+  next.forEach((f,i)=>Object.assign(members[i].f,f));
+  (scene.formationAngles??={})[id] = {...angles};
+  refresh();
+  return true;
+}
+
+function placeFormation(input: Formation, box: Rect, angles: Angles = zeroAngles()): Figure[] {
+  if (!bg) throw Error('No background');
+  const formation = parseFormation(input);
+  const models = formation.figures;
+  // Re-centre the formation at its mean horizontal origin and lowest actor floor.
+  // The model is stored facing +Z; orient the whole group towards the scene camera.
+  const cx = models.reduce((sum, f) => sum + f.at[0], 0) / models.length;
+  const cz = models.reduce((sum, f) => sum + f.at[1], 0) / models.length;
+  const cy = Math.min(...models.map(f => f.y));
+  const points: number[] = [];
+  const groupQ = rotation(angles);
+  for (const f of models) {
+    const w = new Walkling(figureParams(f));
+    try {
+      const pts = samplePoints(w.group);
+      const q = figureRotation(f);
+      const offset = new THREE.Vector3(f.at[0]-cx,f.y-cy,f.at[1]-cz);
+      const v = new THREE.Vector3();
+      for (let i = 0; i < pts.length; i += 3) {
+        v.set(pts[i],pts[i+1],pts[i+2]).multiplyScalar(f.scale??1).applyQuaternion(q).add(offset).applyQuaternion(groupQ);
+        points.push(v.x,v.y,v.z);
+      }
+    } finally { w.dispose(); }
+  }
+  if (!points.length || points.some(p => !Number.isFinite(p))) throw Error('Invalid geometry');
+  const pts = new Float32Array(points);
+  // Fit a single combined bounding volume, never independently resize/reposition its actors.
+  const root: Figure = {palette: models[0].palette, pose: 'stand', at: [0,-4], y: 0, face: 0};
+  solve(root, {pts}, box);
+  const rootQ = sceneRotation(root);
+  const projected = rectAt(pts, root.at[0], root.y, root.at[1], rootQ, 1);
+  if (!projected || Math.abs((projected.b - projected.t) - (box.b - box.t)) > Math.max(12, (box.b - box.t) * 0.12))
+    throw Error('无法将整组安全放入该范围，请尝试更大的距离或调整拖框');
+  const figures = models.map(f => {
+    const p = new THREE.Vector3(f.at[0]-cx,f.y-cy,f.at[1]-cz).applyQuaternion(groupQ).applyQuaternion(rootQ).add(positionOf(root));
+    const next: Figure = {...clone(f), at: [p.x,p.z], y:p.y};
+    const q = rootQ.clone().multiply(groupQ).multiply(figureRotation(f));
+    setFigureRotation(next,q,yawToCamera(next.at));
+    return next;
+  });
+  const first = scene.figures.length;
+  createRotationGroup(figures,angles);
+  scene.figures.push(...figures);
+  refresh();
+  select(first);
+  commit();
+  return figures;
+}
+
 // ---------------------------------------------------------------- pointer
-type Pt = {u: number; v: number};
 type Drag =
   | {kind: 'new'; u0: number; v0: number}
   | {kind: 'move'; i: number; p0: Pt; y: number; anchor: Pt; rect: Rect}
   | {kind: 'resize'; i: number; corner: number; rect: Rect}
-  | {kind: 'horizon'; boxes: (Rect | null)[]; v0: number; h0: number}
   | {kind: 'paint'; stroke: Stroke};
 let drag: Drag | null = null;
 
@@ -944,12 +1156,40 @@ const hitFigure = (p: Pt) => {
   });
   return best;
 };
-const onHorizon = (p: Pt) => ui.showBoxes && Math.abs(p.v - scene.horizon) < near();
 
 overlay.addEventListener('pointerdown', (e) => {
   if (!bg || e.button !== 0) return;
-  overlay.setPointerCapture(e.pointerId);
   const p = toImage(e);
+  if (ui.mode === 'horizon') {
+    if (!horizonStart) {
+      horizonStart = p;
+      cursor = p;
+      setStatus('已选第一个点，请点击第二个点');
+      drawOverlay();
+      return;
+    }
+    const calibration = horizonFromPoints(horizonStart, p, W, near());
+    if (!calibration) {
+      setStatus('两个点的水平距离太小或地平线过陡，请重新选择第二点');
+      return;
+    }
+    keepBoxes(() => {
+      scene.horizon = calibration.horizon;
+      scene.roll = calibration.roll;
+      scene.horizonVisible = true;
+    });
+    horizonVisibilityCtl?.setValue(true);
+    setMode('place');
+    commit();
+    setStatus('地平线已设置');
+    return;
+  }
+  overlay.setPointerCapture(e.pointerId);
+  if (ui.mode === 'formation') {
+    drag = {kind: 'new', u0: p.u, v0: p.v};
+    drawing = {l: p.u, t: p.v, r: p.u, b: p.v};
+    return;
+  }
   if (ui.mode !== 'place') {
     const stroke: Stroke = {size: ui.brush, pts: [[round(p.u, 10), round(p.v, 10)]], ...(ui.mode === 'erase' ? {erase: true} : {})};
     scene.mask.push(stroke);
@@ -972,10 +1212,6 @@ overlay.addEventListener('pointerdown', (e) => {
     drag = {kind: 'move', i, p0: p, y: f.y, anchor: {...tmp}, rect: {...live[i].rect!}};
     return;
   }
-  if (onHorizon(p)) {
-    drag = {kind: 'horizon', boxes: live.map((lv) => lv.rect && {...lv.rect}), v0: p.v, h0: scene.horizon};
-    return;
-  }
   drag = {kind: 'new', u0: p.u, v0: p.v};
   drawing = {l: p.u, t: p.v, r: p.u, b: p.v};
 });
@@ -986,7 +1222,7 @@ overlay.addEventListener('pointermove', (e) => {
   cursor = p;
   if (!drag) {
     if (ui.mode !== 'place') drawOverlay();
-    else overlay.style.cursor = hitCorner(p) >= 0 ? 'nwse-resize' : hitFigure(p) >= 0 ? 'move' : onHorizon(p) ? 'ns-resize' : 'crosshair';
+    else overlay.style.cursor = hitCorner(p) >= 0 ? 'nwse-resize' : hitFigure(p) >= 0 ? 'move' : 'crosshair';
     return;
   }
   if (drag.kind === 'paint') {
@@ -1003,12 +1239,6 @@ overlay.addEventListener('pointermove', (e) => {
   if (drag.kind === 'new') {
     drawing = {l: drag.u0, t: drag.v0, r: p.u, b: p.v};
     drawOverlay();
-    return;
-  }
-  if (drag.kind === 'horizon') {
-    const h = Math.round(drag.h0 + p.v - drag.v0);
-    keepBoxes(() => (scene.horizon = h), drag.boxes);
-    horizonCtl?.setValue(h);
     return;
   }
   if (drag.kind === 'move') {
@@ -1049,7 +1279,16 @@ const endDrag = () => {
     const box = {l: Math.min(drawing.l, drawing.r), r: Math.max(drawing.l, drawing.r), t: Math.min(drawing.t, drawing.b), b: Math.max(drawing.t, drawing.b)};
     drawing = null;
     if (box.b - box.t < near() * 1.5) {
-      select(-1); // a click on empty space
+      if (ui.mode !== 'formation') select(-1); // a click on empty space
+      return;
+    }
+    if (ui.mode === 'formation' && pendingFormation) {
+      const f = pendingFormation;
+      try {
+        const figures = placeFormation(f, box, {...importAngles});
+        setMode('place');
+        setStatus('已导入建模 ' + f.name + '（' + figures.length + ' 人）');
+      } catch (e) { importError(String(e)); drawOverlay(); }
       return;
     }
     addFigure(box);
@@ -1059,7 +1298,10 @@ const endDrag = () => {
   commit();
 };
 overlay.addEventListener('pointerup', endDrag);
-overlay.addEventListener('pointercancel', endDrag);
+overlay.addEventListener('pointercancel', () => {
+  if (drag?.kind === 'new') { drag = null; drawing = null; drawOverlay(); }
+  else endDrag();
+});
 overlay.addEventListener('pointerleave', () => {
   cursor = null;
   if (!drag) drawOverlay();
@@ -1069,6 +1311,7 @@ overlay.addEventListener('pointerleave', () => {
 const addFigure = (box: Rect, init: Partial<Figure> = {}) => {
   const centre = (box.l + box.r) / 2;
   const f: Figure = {palette: nextPalette(), pose: ui.newPose, at: [0, -4], y: 0, face: centre < W / 2 ? 40 : -40, ...init};
+  if (f.hold === undefined && POSE_PROPS[f.pose]) f.hold = POSE_PROPS[f.pose];
   scene.figures.push(f);
   syncLive();
   solve(f, live[live.length - 1], box);
@@ -1098,11 +1341,13 @@ addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (k === 'escape') {
     if (picker.classList.contains('open')) picker.classList.remove('open');
+    else if (ui.mode === 'horizon' || ui.mode === 'formation') setMode('place');
     else select(-1);
   } else if (k === 'o') openPicker();
   else if (k === 's') saveRender();
   else if (k === 'f') setStyle(style === 'flat' ? 'lit' : 'flat');
   else if (k === 'v') setMode('place');
+  else if (k === 'g') setMode(ui.mode === 'horizon' ? 'place' : 'horizon');
   else if (k === 'b') setMode('paint');
   else if (k === 'x') setMode('erase');
   else if (k === '[') ((ui.brush = Math.max(4, Math.round(ui.brush / 1.25))), drawOverlay());
@@ -1198,6 +1443,7 @@ Object.assign(window, {
     open,
     refresh,
     addFigure,
+    beginFormation, placeFormation, applySingleFormation, rotateGroup, createRotationGroup, importAngles,
     solve: (i: number, box: Rect) => (solve(scene.figures[i], live[i], box), refresh()),
     select,
     commit,

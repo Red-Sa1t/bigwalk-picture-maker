@@ -1,6 +1,6 @@
 import type {BgGrade} from './grade';
-import {heldProp} from './props';
-import {mirrorPose, POSES, walkPose, type WalklingPose} from './walkling';
+import {heldProp, POSE_PROPS} from './props';
+import {mirrorPose, POSES, walkPose, isHandGesture, type WalklingPose, type WalklingShape, type WalklingColors} from './walkling';
 
 // A scene is one game screenshot with walklings standing in it. Scenes live in scenes/<name>.json and are
 // made and edited on compose.html. The camera stands at the origin, a walkling's eye height above the floor
@@ -19,12 +19,21 @@ export interface Figure {
   y: number;
   /** facing relative to the camera, deg: 0 = facing the camera, 180 = back to it, + = turned to our right */
   face: number;
+  /** Optional full-body rotations in degrees, independent of the pose. */
+  bodyPitch?: number;
+  bodyRoll?: number;
+  /** Scene-only membership of an imported or manually created formation. */
+  formationId?: string;
   /** added head yaw / pitch / roll, deg */
   head?: [number, number, number?];
   lean?: number;
   /** swap the pose's left and right (wave / point with the other hand) */
   mirror?: boolean;
   scale?: number;
+  /** Optional model-viewer custom geometry and appearance. */
+  shape?: WalklingShape;
+  colors?: WalklingColors;
+  roughness?: number;
   /** drawn over the occlusion mask (stands in front of whatever the mask covers) */
   front?: boolean;
   /** the prop it holds, in both hands (a key of PROPS); files from before two-handed holding have {L, R} */
@@ -46,8 +55,10 @@ export interface Scene {
   bg: string;
   /** vertical field of view, deg */
   fov: number;
-  /** image row (px from the top) of the horizon: where the camera's floor would vanish */
+  /** horizon image row at the horizontal centre (px from the top) */
   horizon: number;
+  /** whether the horizon guide is visible; independent of camera calibration */
+  horizonVisible?: boolean;
   /** camera height above its floor */
   eye: number;
   roll?: number;
@@ -62,6 +73,8 @@ export interface Scene {
   /** backdrop grading (背景调色); missing = DEFAULT_GRADE in grade.ts */
   grade?: BgGrade;
   figures: Figure[];
+  /** Persistent group orientation controls; older scenes may omit them. */
+  formationAngles?: Record<string, {yaw: number; pitch: number; roll: number}>;
   /** backdrop pixels painted here are drawn back over the figures (railings, furniture in front of them) */
   mask: Stroke[];
 }
@@ -71,6 +84,7 @@ export const newScene = (name: string, bg: string): Scene => ({
   bg,
   fov: 60,
   horizon: 800,
+  horizonVisible: false,
   eye: 1.4,
   sun: {az: -40, alt: 55},
   figures: [],
@@ -96,14 +110,36 @@ export const poseOf = (f: Figure): WalklingPose => {
 /** the prop it holds (mirror flips where the pose holds it through the pose) */
 export const holdOf = (f: Figure): string | undefined => heldProp(f.hold);
 
+/** Explicit UI pose changes: one preset at a time; a two-handed prop owns both arms. */
+export const setFigurePose = (f: Figure, pose: string) => {
+  f.pose = pose;
+  if (isHandGesture(pose)) {
+    delete f.hold;
+    f.mirror = false;
+  } else if (POSE_PROPS[pose]) f.hold = POSE_PROPS[pose];
+};
+export const setFigureHold = (f: Figure, hold: string) => {
+  if (hold && isHandGesture(f.pose)) f.pose = f.pose.startsWith('sit_') ? 'sit' : 'stand';
+  f.hold = hold || undefined;
+};
+
 /** Chinese names for the pose menu */
 export const POSE_LABELS: Record<string, string> = {
   stand: '站立',
   walk: '走路',
-  cheer: '举手',
-  wave: '挥手',
-  point: '指向',
+  wave: '挥左手',
+  wave_right: '挥右手',
+  cheer: '挥双手',
+  point: '指右手',
+  point_left: '指左手',
+  point_both: '指双手',
   sit: '坐地',
+  sit_wave: '坐姿 · 挥左手',
+  sit_wave_right: '坐姿 · 挥右手',
+  sit_cheer: '坐姿 · 挥双手',
+  sit_point: '坐姿 · 指右手',
+  sit_point_left: '坐姿 · 指左手',
+  sit_point_both: '坐姿 · 指双手',
   leap: '跳跃欢呼',
   run: '冲刺',
   hail: '用力挥手',

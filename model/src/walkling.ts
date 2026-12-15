@@ -274,6 +274,21 @@ export const walkPose = (phase: number, stride = 0.32): WalklingPose => {
   return p;
 };
 
+/** Exactly one hand gesture on a seated lower body. The idle arm retains its sit pose. */
+function seatedGesture(name: string): WalklingPose {
+  const p = POSES.sit();
+  const g = POSES[name]();
+  if (['wave', 'cheer', 'point_left', 'point_both'].includes(name)) p.armL = g.armL;
+  if (['wave_right', 'cheer', 'point', 'point_both'].includes(name)) p.armR = g.armR;
+  p.headYaw = g.headYaw;
+  p.headRoll = g.headRoll;
+  p.headPitch += g.headPitch;
+  p.lean += g.lean;
+  return p;
+}
+export const HAND_GESTURES = ['wave', 'wave_right', 'cheer', 'point', 'point_left', 'point_both'] as const;
+export const isHandGesture = (name: string) => HAND_GESTURES.some(g => name === g || name === 'sit_' + g);
+
 export const POSES: Record<string, () => WalklingPose> = {
   stand: () => clonePose(BASE),
   cheer: () => {
@@ -299,6 +314,13 @@ export const POSES: Record<string, () => WalklingPose> = {
     p.headPitch = 4;
     return p;
   },
+  wave_right: () => mirrorPose(POSES.wave()),
+  point_left: () => mirrorPose(POSES.point()),
+  point_both: () => {
+    const p = POSES.point();
+    p.armL = {...p.armR, tip: [...p.armR.tip], dir: [...p.armR.dir]};
+    return p;
+  },
   /** sitting on the ground, legs forward (the bridge-edge pose of the official stills) */
   sit: () => {
     const p = clonePose(BASE);
@@ -312,6 +334,12 @@ export const POSES: Record<string, () => WalklingPose> = {
     p.headPitch = 6;
     return p;
   },
+  sit_wave: () => seatedGesture('wave'),
+  sit_wave_right: () => seatedGesture('wave_right'),
+  sit_cheer: () => seatedGesture('cheer'),
+  sit_point: () => seatedGesture('point'),
+  sit_point_left: () => seatedGesture('point_left'),
+  sit_point_both: () => seatedGesture('point_both'),
   walk: () => walkPose(0.15),
 
   // ---- livelier poses. Limbs keep their length (stretch 1, every tip within one limb length): the energy comes

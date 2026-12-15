@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {mkdtemp, readFile, rm, access} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+const base=process.env.BIGWALK_URL ?? 'http://127.0.0.1:3330';
+const name='__formation_test_'+Date.now();
+const profile=await mkdtemp(join(tmpdir(),'bigwalk-formation-test-'));
+const candidates=[process.env.CHROME_PATH,'C:/Program Files/Google/Chrome/Application/chrome.exe','C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe','/usr/bin/google-chrome','/usr/bin/chromium'].filter(Boolean);
+let executable;for(const p of candidates){try{await access(p);executable=p;break}catch{}}
+assert.ok(executable,'Set CHROME_PATH to a Chromium browser');
+const chrome=spawn(executable,['--headless=new','--enable-unsafe-swiftshader','--use-angle=swiftshader','--remote-debugging-port=0','--user-data-dir='+profile,'--window-size=1280,900','about:blank'],{stdio:'ignore'});
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+let ws, saved=false;
+try {
+ let port;for(let i=0;i<70;i++){try{port=(await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0];break}catch{await sleep(200)}}
+ assert.ok(port,'Chrome debug port');
+ const pages=await(await fetch('http://127.0.0.1:'+port+'/json/list')).json();
+ ws=new WebSocket(pages.find(p=>p.type==='page').webSocketDebuggerUrl);
+ await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j});
+ let seq=0;const pending=new Map();const exceptions=[];
+ ws.onmessage=({data})=>{const m=JSON.parse(data);if(m.id){const p=pending.get(m.id);pending.delete(m.id);if(m.error)p.reject(m.error);else p.resolve(m.result)}else if(m.method==='Runtime.exceptionThrown')exceptions.push(m.params.exceptionDetails.text+' '+m.params.exceptionDetails.exception?.description)};
+ const call=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});ws.send(JSON.stringify({id,method,params}))});
+ const ev=async expression=>{const r=await call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value};
+ const until=async(expression)=>{for(let i=0;i<100;i++){if(await ev(expression))return;await sleep(200)}throw Error('Timed out: '+expression+' '+JSON.stringify(exceptions))};
+ await call('Runtime.enable');await call('Page.enable');
+ await call('Page.navigate',{url:base+'/'});
+ await until('!!window.__wk && __wk.actors.length===1');
+ const poseTest=await ev(`(async()=>{const {POSES,HAND_GESTURES,isHandGesture,mirrorPose,Walkling}=await import('/src/walkling.ts');const {POSE_LABELS,setFigurePose,setFigureHold}=await import('/src/scene.ts');const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);const sit=POSES.sit();for(const n of HAND_GESTURES){const g=POSES[n](),p=POSES['sit_'+n]();if(p.seat!==sit.seat||!eq(p.legL,sit.legL)||!eq(p.legR,sit.legR)||!POSE_LABELS[n]||!POSE_LABELS['sit_'+n])throw Error(n);const left=['wave','cheer','point_left','point_both'].includes(n),right=['wave_right','cheer','point','point_both'].includes(n);if(!eq(p.armL,left?g.armL:sit.armL)||!eq(p.armR,right?g.armR:sit.armR))throw Error('arms '+n);for(const q of [g,p]){const w=new Walkling({pose:q});if(!w.group.children.length)throw Error('geometry');w.dispose()}}if(!eq(POSES.wave_right().armR,POSES.wave().armL)||!eq(POSES.point_left().armL,POSES.point().armR)||!eq(POSES.point_both().armL,POSES.point_both().armR))throw Error('mirror');const f={pose:'sit_wave',hold:'walkie',mirror:true};setFigurePose(f,'sit_point');if(f.hold||f.mirror)throw Error('gesture conflict');setFigureHold(f,'walkie');if(f.pose!=='sit'||f.hold!=='walkie')throw Error('prop conflict');return HAND_GESTURES.length*2})()`);
+ assert.equal(poseTest,12);console.log('PASS: all 12 standing/seated gestures, mirror, seated legs, mutual exclusion and geometry');
+ // GUI buttons and actual DOM input edits, rather than just modifying model state.
+ const controller=(label)=>'([...document.querySelectorAll(".lil-controller")].find(c=>c.querySelector(".lil-name")?.textContent==='+JSON.stringify(label)+'))';
+ const clickButton=label=>ev(controller(label)+'.querySelector("button").click();true');
+ const setOption=(label,value)=>ev(`(()=>{const el=${controller(label)}.querySelector('select');const option=[...el.options].find(o=>o.textContent===${JSON.stringify(value)});if(!option)throw Error('option not found '+el.innerHTML);el.value=option.value;el.dispatchEvent(new Event('change',{bubbles:true}));return true})()`);
+ const setNumber=(label,value)=>ev(`(()=>{const el=${controller(label)}.querySelector('input');el.value=${JSON.stringify(String(value))};el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('blur'));return true})()`);
+ await setOption('姿势（互斥）','坐姿 · 指双手');
+ await setNumber('X 坐标',-1.2);await setNumber('Y 坐标',0.35);await setNumber('Z 坐标',0.5);await setNumber('朝向 Y 轴',25);await setNumber('等比例缩放',1.3);
+ const first=await ev('JSON.parse(JSON.stringify(__wk.actors[0].f))');
+ assert.equal(first.pose,'sit_point_both');assert.deepEqual(first.at,[-1.2,0.5]);assert.ok(Math.abs(first.y-0.35)<1e-9);assert.ok(Math.abs(first.scale-1.3)<1e-9);
+ await clickButton('添加角色');await setOption('姿势（互斥）','挥右手');await setNumber('X 坐标',0.8);await setNumber('Y 坐标',0);await setNumber('Z 坐标',-0.4);await setNumber('朝向 Y 轴',-40);await setNumber('等比例缩放',0.85);
+ await ev('__wk.actors[1].f.shape.armLen=0.6;__wk.actors[1].f.colors.head="#abcdef";__wk.rebuild();true');
+ assert.deepEqual(await ev('JSON.parse(JSON.stringify(__wk.actors[0].f))'),first);
+ const oldSecond=await ev('JSON.parse(JSON.stringify(__wk.actors[1].f))');
+ // Exercise the same transform event used by the three-axis gizmo.
+ await ev('__wk.transform.object.position.add(new __wk.THREE.Vector3(0.2,0.1,0.3));__wk.transform.dispatchEvent({type:"objectChange"});true');
+ const moved=await ev('JSON.parse(JSON.stringify(__wk.actors[1].f))');
+ assert.ok(Math.abs(moved.at[0]-1)<1e-9&&Math.abs(moved.y-0.1)<1e-9&&Math.abs(moved.at[1]+0.1)<1e-9);
+ assert.equal(moved.pose,oldSecond.pose);assert.equal(moved.scale,oldSecond.scale);assert.equal(moved.face,oldSecond.face);assert.deepEqual(moved.shape,oldSecond.shape);
+ await clickButton('复制选中角色');assert.equal(await ev('__wk.actors.length'),3);await clickButton('删除选中角色');assert.equal(await ev('__wk.actors.length'),2);
+ // Real mouse drag on the X-axis gizmo; camera and other actor must stay unchanged.
+ await ev('__wk.select(1);__wk.view("front");true');
+ await sleep(500);
+ const handle=await ev(`(()=>{const {THREE,transform,camera,scene}=__wk;scene.updateMatrixWorld(true);const canvas=document.querySelector('canvas'),rect=canvas.getBoundingClientRect();const mesh=transform._gizmo.picker.translate.children.find(o=>o.name==='X');mesh.geometry.computeBoundingBox();const box=mesh.geometry.boundingBox;for(const frac of [.5,.7,.85,.3,.15]){const v=box.getCenter(new THREE.Vector3());v.x=box.min.x+(box.max.x-box.min.x)*frac;v.applyMatrix4(mesh.matrixWorld).project(camera);transform.pointerHover({x:v.x,y:v.y,button:-1});if(transform.axis==='X')return {x:rect.left+(v.x+1)*rect.width/2,y:rect.top+(1-v.y)*rect.height/2};}throw Error('X gizmo unavailable');})()`);
+ const beforeDrag=await ev('({f:JSON.parse(JSON.stringify(__wk.actors[1].f)),camera:__wk.camera.position.toArray(),other:JSON.parse(JSON.stringify(__wk.actors[0].f))})');
+ await call('Input.dispatchMouseEvent',{type:'mouseMoved',...handle});
+ await call('Input.dispatchMouseEvent',{type:'mousePressed',...handle,button:'left',clickCount:1});
+ assert.equal(await ev('__wk.transform.dragging'),true);
+ assert.equal(await ev('__wk.controls.enabled'),false);
+ await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:handle.x+35,y:handle.y,button:'left',buttons:1});
+ await call('Input.dispatchMouseEvent',{type:'mouseReleased',x:handle.x+35,y:handle.y,button:'left',clickCount:1});
+ const afterDrag=await ev('({f:JSON.parse(JSON.stringify(__wk.actors[1].f)),camera:__wk.camera.position.toArray(),other:JSON.parse(JSON.stringify(__wk.actors[0].f))})');
+ assert.ok(Math.abs(afterDrag.f.at[0]-beforeDrag.f.at[0])>.01);
+ assert.ok(Math.abs(afterDrag.f.at[1]-beforeDrag.f.at[1])<1e-8&&Math.abs(afterDrag.f.y-beforeDrag.f.y)<1e-8);
+ for(const k of ['pose','scale','face','shape'])assert.deepEqual(afterDrag.f[k],beforeDrag.f[k]);
+ assert.deepEqual(afterDrag.other,beforeDrag.other);
+ assert.ok(afterDrag.camera.every((v,i)=>Math.abs(v-beforeDrag.camera[i])<1e-5));
+ assert.equal(await ev('__wk.controls.enabled'),true);
+ console.log('PASS: model GUI, real X-axis gizmo drag, camera isolation, independent xyz/yaw/scale, duplicate/delete');
+ const model=await ev('__wk.state.name='+JSON.stringify(name)+';__wk.snapshot()');
+ const result=await ev('(async()=>{const {saveFormation,loadFormation,listFormations}=await import("/src/formation.ts");const f=__wk.snapshot();await saveFormation(f);const g=await loadFormation(f.name);return {g,listed:(await listFormations()).includes(f.name)}})()');
+ saved=true;assert.deepEqual(result.g,model);assert.ok(result.listed);
+ const duplicateResponse=await fetch(base+'/__formation?name='+name,{method:'POST',body:JSON.stringify(model)});assert.equal(duplicateResponse.status,409);
+ const bad=await fetch(base+'/__formation?name='+encodeURIComponent('../bad'));assert.equal(bad.status,400);
+ await ev('__wk.openFormation('+JSON.stringify(model)+');true');assert.deepEqual(await ev('__wk.snapshot()'),model);
+ console.log('PASS: save/list/load round trip, no silent overwrite, bad names rejected, reopen model');
+ const scenes=await(await fetch(base+'/__list?dir=scenes')).json();assert.ok(scenes.length);
+ await call('Page.navigate',{url:base+'/compose.html?scene='+encodeURIComponent(scenes[0])});
+ await until('!!window.__cmp && !!__cmp.layers().bg');
+ await ev("window.__testPosts=[];const oldFetch=window.fetch;window.fetch=(url,...args)=>{if(String(url).startsWith('/__scene')){window.__testPosts.push(JSON.parse(args[0].body));return Promise.resolve(new Response('test only'))}return oldFetch(url,...args)};true");
+ const before=await ev('({count:__cmp.scene.figures.length,mask:JSON.stringify(__cmp.scene.mask),bg:__cmp.scene.bg,h:__cmp.scene.horizon})');
+ await ev('(async()=>{const {loadFormation}=await import("/src/formation.ts");__cmp.beginFormation(await loadFormation('+JSON.stringify(name)+'));return true})()');
+ const r=await ev('JSON.parse(JSON.stringify(document.querySelector("#overlay").getBoundingClientRect()))');
+ const start={x:r.left+r.width*.30,y:r.top+r.height*.31},end={x:r.left+r.width*.70,y:r.top+r.height*.63};
+ await call('Input.dispatchMouseEvent',{type:'mousePressed',...start,button:'left',clickCount:1});
+ await call('Input.dispatchMouseEvent',{type:'mouseMoved',...end,button:'left',buttons:1});
+ await call('Input.dispatchMouseEvent',{type:'mouseReleased',...end,button:'left',clickCount:1});
+ const added=await ev('JSON.parse(JSON.stringify(__cmp.scene.figures.slice('+before.count+')))');
+ assert.equal(added.length,2,await ev('document.getElementById("status").textContent'));
+ for(let i=0;i<2;i++){const a=added[i],b=model.figures[i];for(const k of ['pose','scale','shape','colors','head','lean','roughness','wear'])assert.deepEqual(a[k],b[k],k)}
+ const delta=(a,b)=>Math.hypot(a.at[0]-b.at[0],a.at[1]-b.at[1]);assert.ok(Math.abs(delta(added[0],added[1])-delta(model.figures[0],model.figures[1]))<1e-8);assert.ok(Math.abs((added[0].y-added[1].y)-(model.figures[0].y-model.figures[1].y))<1e-8);
+ const yaw=f=>Math.atan2(-f.at[0],-f.at[1])*180/Math.PI+f.face;const norm=a=>(a%360+540)%360-180;
+ assert.ok(Math.abs(norm(yaw(added[0])-yaw(added[1])-(model.figures[0].face-model.figures[1].face)))<1e-8);
+ assert.equal(await ev('JSON.stringify(__cmp.scene.mask)'),before.mask);assert.equal(await ev('__cmp.scene.bg'),before.bg);assert.equal(await ev('__cmp.scene.horizon'),before.h);
+ await sleep(800);assert.ok(await ev('window.__testPosts.length>0'));
+ await ev('__cmp.undo();true');assert.equal(await ev('__cmp.scene.figures.length'),before.count);
+ await ev('__cmp.redo();true');assert.equal(await ev('__cmp.scene.figures.length'),before.count+2);
+ console.log('PASS: compose real mouse group placement, relative spacing, yaw, height, appearance/pose, undo/redo and scene save');
+ // Check single-model application keeps placement but transfers all editable model data.
+ await ev('__cmp.select('+before.count+');true');const single={...model,figures:[model.figures[1]]};
+ const prev=await ev('JSON.parse(JSON.stringify(__cmp.scene.figures[__cmp.sel]))');
+ await ev('__cmp.applySingleFormation('+JSON.stringify(single)+');true');const applied=await ev('JSON.parse(JSON.stringify(__cmp.scene.figures[__cmp.sel]))');
+ for(const k of ['at','y','face','front'])assert.deepEqual(applied[k],prev[k]);assert.equal(applied.pose,single.figures[0].pose);assert.deepEqual(applied.shape,single.figures[0].shape);
+ await ev('__cmp.beginFormation('+JSON.stringify(model)+');__cmp.setMode("place");true');assert.equal(await ev('__cmp.scene.figures.length'),before.count+2);
+ console.log('PASS: apply one model to selected actor, cancel import');
+ assert.deepEqual(exceptions,[]);
+ console.log('ALL FORMATION TESTS PASSED');
+}finally{
+ if(ws)ws.close();chrome.kill();await sleep(600);await rm(profile,{recursive:true,force:true}).catch(()=>{});
+ if(saved)await rm(new URL('../formations/'+name+'.json',import.meta.url),{force:true});
+}
